@@ -1,0 +1,20 @@
+schema: spec-driven
+
+context: |
+  Read and follow openspec/WORKFLOW.md before creating or updating artifacts.
+  The policy also applies during implementation, review, verification, and archive.
+
+rules:
+  proposal:
+    - Ask the user which final checks to use (functional, integration, or other) unless they already gave an explicit choice. Record their choices, including any not applicable checks and why. Do not infer the decision.
+    - Ask separately whether the user wants a formal code review after implementation, unless they already specified. Record the decision.
+  design:
+    - Include a Technical context subsection capturing confirmed repository-relative paths and symbols, entry points, existing patterns, reusable helpers, relevant tests and fixtures, dependencies, and constraints. Separate confirmed findings from planned files and open questions.
+    - Describe the behavior to test, the red-green-refactor approach, and any justified TDD exceptions with an alternative check.
+    - Specify the user-selected final checks, with scope, approach, environment, owner, and pass criteria. Identify which checks are manual versus automated.
+  tasks:
+    - Use numbered sections with stable IDs, a verifiable outcome, dependencies on earlier section IDs only (or none), and a C1-C5 complexity rating with a short rationale.
+    - Carry actionable technical findings into each section, including relevant implementation and test paths or symbols, patterns and helpers to reuse, and local constraints. Mark planned paths as new and refer to design for shared rationale.
+    - Where possible, deliver a verifiable part of the feature in each section. Include a focused verification checkbox with a command or procedure and expected result.
+    - Schedule failing tests before behavior changes, then implementation and refactoring as needed. Record any justified exception and alternative check.
+    - Include a final verification section that depends on all implementation sections and tracks the selected final checks. Add a formal code review checkbox there only when requested, covering the full diff, duplication, and applicable static analysis. Do not mark the change ready to implement while final check choices are pending.
