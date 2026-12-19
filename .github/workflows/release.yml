@@ -10,10 +10,27 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      QUERYX_TEST_POSTGRES: Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=postgres
+
     steps:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
+        ref: ${{ github.event.release.tag_name }}
 
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
@@ -22,6 +39,18 @@ jobs:
     - name: Build and Test
       run: ./Build.ps1
       shell: pwsh
+    - name: Pack release version
+      shell: pwsh
+      env:
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+      run: |
+        $version = $env:RELEASE_TAG -creplace '^v', ''
+        if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
+          throw "Release tag must be a NuGet-compatible version, optionally prefixed with v: $env:RELEASE_TAG"
+        }
+        Remove-Item ./artifacts -Recurse -Force
+        dotnet pack ./src/QueryX/QueryX.csproj -c Release -o ./artifacts -p:PackageVersion=$version -p:Version=$version
+        if ($LASTEXITCODE -ne 0) { throw 'Package creation failed.' }
     - name: Push to Nuget
       env:
         NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}

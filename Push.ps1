@@ -2,7 +2,7 @@ $scriptName = $MyInvocation.MyCommand.Name
 $artifacts = "./artifacts"
 
 if ([string]::IsNullOrEmpty($Env:NUGET_API_KEY)) {
-    Write-Host "${scriptName}: NUGET_API_KEY is empty or not set. Skipped pushing package(s)."
+    throw "${scriptName}: NUGET_API_KEY is empty or not set."
 } else {
     Get-ChildItem $artifacts -Filter "*.nupkg" | ForEach-Object {
         Write-Host "$($scriptName): Pushing $($_.Name)"
