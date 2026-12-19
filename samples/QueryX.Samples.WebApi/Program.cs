@@ -1,56 +1,32 @@
 using Microsoft.EntityFrameworkCore;
 using QueryX;
-using QueryX.Samples.WebApi.DataAccess;
-using QueryX.Samples.WebApi.DataAccess.Cards;
-using QueryX.Samples.WebApi.Domain.Model;
-using System.Text.Json.Serialization;
-using System.Text.Json;
+using QueryX.Samples.WebApi;
 
 var builder = WebApplication.CreateBuilder(args);
-
-// Add services to the container.
-
-builder.Services.AddControllers()
-    .AddJsonOptions(options =>
-    {
-        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
-        options.JsonSerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.CamelCase;
-        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
-    })
-    .AddControllersAsServices();
-// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(options =>
-{
-    options.DescribeAllParametersInCamelCase();
-});
-
-builder.Services.AddDbContext<WorkboardContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("QueryXWebApi"))
-);
-
-builder.Services.AddMediatR(cfg =>
-{
-    cfg.RegisterServicesFromAssemblies(typeof(WorkboardContext).Assembly);
-});
-
-builder.Services.AddHostedService<InitData>();
-
-builder.Services.AddQueryX(options => options.ThrowQueryExceptions());
-
-builder.Services.AddScoped<ICardService, CardService>();
+builder.Services.AddControllers();
+builder.Services.AddMediatR(config => config.RegisterServicesFromAssemblyContaining<ListCards>());
+builder.Services.AddDbContext<CardsDb>((services, options) => options.UseNpgsql(
+    services.GetRequiredService<IConfiguration>().GetConnectionString("QueryX")
+    ?? throw new InvalidOperationException("Configure ConnectionStrings:QueryX before querying cards.")));
 
 var app = builder.Build();
-
-// Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI();
-}
-
-app.UseAuthorization();
-
 app.MapControllers();
+if (app.Configuration.GetValue<bool>("SeedDemoData"))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var database = scope.ServiceProvider.GetRequiredService<CardsDb>();
+    if (await database.Database.EnsureCreatedAsync())
+    {
+        database.Cards.AddRange(
+            new Card { Title = "Backend API", Points = 2, Visible = true },
+            new Card { Title = "Backend migration", Points = 3, Visible = true },
+            new Card { Title = "Internal backlog", Points = 1, Visible = false });
+        await database.SaveChangesAsync();
+    }
+}
+await app.RunAsync();
 
-app.Run();
+public partial class Program
+{
+    static Program() => QueryDefaults.Register(ListCardsHandler.CreateProfile());
+}

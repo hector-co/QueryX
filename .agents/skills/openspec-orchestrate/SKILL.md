@@ -1,0 +1,36 @@
+---
+name: openspec-orchestrate
+description: 'Implement or resume a named OpenSpec change by delegating dependency-ready sections to fresh workers, with optional C1-C5 model routing.'
+argument-hint: '<change-name>'
+disable-model-invocation: true
+---
+
+# Orchestrate an OpenSpec change
+
+## Preflight
+
+1. Read `openspec/WORKFLOW.md`. Require exactly one explicit active change name. If absent or invalid, use `openspec list --json` and ask which change to use. Match the exact active name before passing it as a safely quoted CLI argument; never interpret user input as shell code or a path.
+2. Read `openspec status --change <name> --json` and `openspec instructions apply --change <name> --json`. Use the reported context files and read their contents. If apply is blocked, report the missing artifacts and stop. Even if apply reports `all_done`, check the on-disk evidence and final decisions before reporting success.
+3. Check the task plan against the workflow, including unique numbered sections, C1-C5 ratings, earlier-only dependencies, scoped work, and verification checkboxes. Require final-test choices and the formal review decision. Ask about ambiguous or missing requirements, malformed sections, or checked verification boxes lacking evidence. Do not assign ratings, rewrite requirements, infer a pass, or guess what the user intended. Resume verified sections from disk; never reset them simply because this is a new session.
+4. Identify the current harness from the runtime, not the selected model or files present. Read [harness routing](harnesses.md). Before any implementation, confirm the runtime supports a fresh writable worker that can see the same worktree and honor the current approval and sandbox boundaries. If not, stop and offer a manual handoff or ask for explicit permission to work in the current session. Never silently use a conversation fork or start an alternate CLI with different permissions or credentials.
+
+## Resolve the worker model
+
+From the repository root, run `node .agents/skills/openspec-orchestrate/model-profile.mjs <harness> <complexity>` using the known harness ID and validated section rating. The read-only resolver returns JSON with `model` and `source`: local entry, then shared entry, then `model: null` for inheritance. A missing file, harness, or rating entry is not an error. On a resolver error, report the file and ask the user to correct it or explicitly proceed with inheritance for this run. Do not silently ignore malformed profiles. If the harness is unknown, ask which harness is active before looking up a model.
+
+Use the harness's native model override where supported. If the configured model is rejected, unavailable, or cannot be applied through the current runtime, use an inherited-model worker and report the fallback. If an attempted launch may already have written files, reconcile it before relaunching. If inheritance itself cannot be established, ask before using a different default. Report the requested model or inheritance mode and any fallback; report the actual model only when runtime metadata confirms it. Model strings are data, never shell arguments to construct or execute as code.
+
+## Dispatch and confirm sections
+
+1. Select the earliest incomplete section whose dependencies are complete, with one writer in the worktree at a time. Do not dispatch the final verification section before implementation prerequisites have passed. Inspect existing edits and preserve them; when resuming partial work, hand it off explicitly. If ownership or overlapping edits cannot be resolved safely, ask before proceeding.
+2. Start a fresh, non-forked worker. Pass the exact change name, section ID, outcome, assigned tasks, relevant spec/design/test paths, passing prerequisites, expected checkpoint and constraints. Tell it to follow the workflow, use TDD where applicable, and edit only assigned work and its section's task entries. Do not invoke stock apply inside the worker: it is not bounded to one section. Workers must not dispatch other sections, commit, archive, or change the plan to make checks pass.
+3. The worker runs its own focused check and records evidence under its section: `Checkpoint: pass|fail|blocked - <command or procedure>; <observed result or blocker>` (use one status, not the literal alternatives). Keep one current checkpoint entry, replacing it after a retry. Only a passing check closes the verification checkbox. The worker returns the section ID, `completed`, `blocked`, or `needs-input`, a pointer to recorded evidence, and any remaining action. Stop the worker at the section boundary.
+4. Re-read the on-disk section. Confirm all its task checkboxes (including verification) are checked, its current checkpoint says `pass` with the required procedure and result, and the worker did not close unrelated tasks. If a checked section has no current evidence, it is not confirmed. Do not rerun checks just to duplicate worker evidence. Use the task file as the progress record, not the worker summary or CLI totals. Re-read it at the next scheduling decision and on resume.
+5. **Only consider reuse to avoid context compaction.** Default to one fresh worker per section. At most two adjacent C1-C2 implementation sections may run sequentially in one worker, never as one assignment. After confirming the first section, consider reuse only if the next is ready, has the same resolved model and compatible scope, and the runtime supports continuation and reports meaningful worker context usage and compaction state. Require no compaction and ample measured headroom for the next section's estimated work and output. If either measurement is unavailable, the estimates are uncertain, or the worker was blocked, start fresh. Keep only concise checkpoint summaries in the orchestrator's own context.
+
+## Handle blockers and finish
+
+- For a clear local defect or transient failure, allow one bounded recovery attempt per section per invocation, after inspecting partial edits and preserving evidence. Do not retry a human decision or an unclear failure. If a worker is interrupted, reconcile its writes before starting another.
+- When a local blocker persists, leave its tasks incomplete, skip all dependents, and continue a ready independent section only if its files, prerequisites, and verification are demonstrably unaffected by the partial work and failure. Do not report the change complete while anything is blocked.
+- For ambiguous scope or requirements, permissions, credentials, acceptance changes, unknown ownership of conflicting edits, or user-owned verification, ask the human. Provide the section, observed evidence, and concrete options or verification steps, then pause for their answer. Do not collect secret values in chat.
+- At the final section, delegate the selected checks and any requested review under the workflow. Preserve independent review when available and authorized, and leave user-owned checks pending until the user supplies their result. If fixing a review finding changes an earlier section's behavior or invalidates its evidence, reopen the affected checks and reconcile them before closing final verification. Report completed, blocked and pending sections, model fallbacks, and readiness to archive. Never archive automatically. Reinvoke with the same change name to resume from disk.

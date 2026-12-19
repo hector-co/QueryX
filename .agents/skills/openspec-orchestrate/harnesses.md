@@ -1,0 +1,14 @@
+# Harness routing
+
+Use the delegation tool actually exposed by the current client. These are client-specific options, not a shared API. A missing model-override field is not an instruction to put the model name in the worker prompt and call that an override.
+
+| Harness ID | Invoke from the repository | Fresh worker and model routing |
+| --- | --- | --- |
+| `github-copilot` | `/openspec-orchestrate <change-name>` in [VS Code](https://code.visualstudio.com/docs/copilot/customization/agent-skills), or explicitly select the skill where offered | Use a writable [subagent](https://code.visualstudio.com/docs/agents/concepts/subagents), not the read-only exploration role. Use a native launch override if available; otherwise use an already configured writable custom agent whose model matches the mapping. For inheritance use a role known to inherit, not a built-in role with a fixed model. |
+| `codex` | `$openspec-orchestrate <change-name>` | Start a new [subagent thread](https://learn.chatgpt.com/docs/agent-configuration/subagents) without copying the conversation. Pass the model if supported by the spawn tool, or select an existing writable role configured with it. For inheritance omit both the model override and any role that changes the parent's model. |
+| `claude` | `/openspec-orchestrate <change-name>` via the project wrapper | Use the [Agent tool](https://code.claude.com/docs/en/sub-agents) with a fresh writable agent, not a conversation fork or isolated worktree. Request the model if the tool accepts that ID or use an existing matching agent definition. Use an inheriting agent (`model: inherit`) for fallback. |
+| `opencode` | `@openspec-orchestrate <change-name>` in [clients supporting skill mentions](https://opencode.ai/docs/skills/); otherwise explicitly ask to load the skill by ID | Use a fresh writable [subagent child session](https://opencode.ai/docs/agents/). Apply `provider/model` in the launch options if exposed, or use an existing matching subagent. For inheritance use a subagent without its own model. |
+
+For all harnesses, verify the worker shares the current worktree and permissions. Do not create model-specific agent definitions during a run or change global settings. If a host exposes neither the mapped model nor a way to confirm a matching preconfigured agent, report the override as unsupported and try inheritance. A client with read-only delegation does not support automated implementation through this skill.
+
+Worker reuse also requires per-worker context usage, a context budget, visible compaction status, and a way to continue the same worker. Parent-session usage or lifetime token totals alone do not qualify. If the client lacks any of these signals, always use fresh workers; no hooks are required.
