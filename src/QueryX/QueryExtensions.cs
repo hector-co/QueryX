@@ -1,105 +1,85 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Linq.Expressions;
-using QueryX.Exceptions;
-using QueryX.Parsing;
-using QueryX.Utils;
 
-namespace QueryX
+namespace QueryX;
+
+public static class QueryExtensions
 {
-    public static class QueryExtensions
+    public static IQueryable<TEntity> ApplyQuery<TEntity>(this IQueryable<TEntity> source, QueryRequest request,
+        QueryProfile<TEntity>? profile = null, Expression<Func<TEntity, bool>>? trustedPredicate = null, FilterLimits? limits = null)
     {
-        public static IQueryable<TModel> ApplyQuery<TModel>(this IQueryable<TModel> source, string? filter, string? orderBy = default, int? offset = default, int? limit = default, QueryMappingConfig? mappingConfig = default)
-            where TModel : class
-        {
-            var expBuilder = new QueryExpressionBuilder<TModel>(filter, mappingConfig ?? QueryMappingConfig.Global);
+        if (!string.IsNullOrWhiteSpace(request.Filter))
+            profile ??= QueryDefaults.Resolve<TEntity>();
+        return ApplyFiltersCore(source, request, profile, trustedPredicate, limits);
+    }
 
-            var filterExp = expBuilder.GetFilterExpression();
+    public static IQueryable<TEntity> ApplyFilters<TEntity>(this IQueryable<TEntity> source, QueryRequest request,
+        QueryProfile<TEntity> profile, Expression<Func<TEntity, bool>>? trustedPredicate = null, FilterLimits? limits = null) =>
+        ApplyFiltersCore(source, request, profile, trustedPredicate, limits);
 
-            if (filterExp != null)
-                source = source.Where(filterExp);
+    private static IQueryable<TEntity> ApplyFiltersCore<TEntity>(IQueryable<TEntity> source, QueryRequest request,
+        QueryProfile<TEntity>? profile, Expression<Func<TEntity, bool>>? trustedPredicate, FilterLimits? limits)
+    {
+        if (trustedPredicate is not null)
+            source = source.Where(trustedPredicate);
+        if (!string.IsNullOrWhiteSpace(request.Filter))
+            source = source.Where(QueryFilter.Create(request.Filter!, profile!, limits));
+        return source;
+    }
 
-            source = expBuilder.ApplyCustomFilters(source);
+    public static IQueryable<TEntity> ApplyOrderingAndPaging<TEntity>(this IQueryable<TEntity> source, QueryRequest request) =>
+        ApplyOrderingAndPagingCore(source, request, null, useDefault: true);
 
-            source = ApplyOrderingAndPaging(source, orderBy, offset, limit, mappingConfig ?? QueryMappingConfig.Global);
+    public static IQueryable<TEntity> ApplyOrderingAndPaging<TEntity>(this IQueryable<TEntity> source, QueryRequest request,
+        QueryProfile<TEntity> profile) => ApplyOrderingAndPagingCore(source, request, profile, useDefault: false);
 
+    private static IQueryable<TEntity> ApplyOrderingAndPagingCore<TEntity>(IQueryable<TEntity> source, QueryRequest request,
+        QueryProfile<TEntity>? profile, bool useDefault)
+    {
+        var skip = request.Skip;
+        var take = request.Take;
+        if (skip < 0 || take < 0)
+            throw new QueryInputException("Skip and Take cannot be negative");
+
+        var hasOrder = !string.IsNullOrWhiteSpace(request.OrderBy);
+        if (!hasOrder && !skip.HasValue && !take.HasValue)
             return source;
-        }
+        profile ??= useDefault ? QueryDefaults.Resolve<TEntity>() : throw new ArgumentNullException(nameof(profile));
 
-        public static IQueryable<TModel> ApplyQuery<TModel>(this IQueryable<TModel> source, string? filter, QueryMappingConfig? mappingConfig = null)
-            where TModel : class
+        var ordered = false;
+        var unique = false;
+        if (hasOrder)
         {
-            return source.ApplyQuery(filter, default, default, default, mappingConfig: mappingConfig);
-        }
-
-        public static IQueryable<TModel> ApplyQuery<TModel>(this IQueryable<TModel> source, QueryModel queryModel, bool applyOrderingAndPaging = true, QueryMappingConfig? mappingConfig = default)
-            where TModel : class
-        {
-            return applyOrderingAndPaging
-                ? source.ApplyQuery(queryModel.Filter, queryModel.OrderBy, queryModel.Offset, queryModel.Limit, mappingConfig)
-                : source.ApplyQuery(queryModel.Filter, mappingConfig: mappingConfig);
-        }
-
-        public static IQueryable<TModel> ApplyOrderingAndPaging<TModel>(this IQueryable<TModel> source, string? orderBy = default, int? offset = default, int? limit = default, QueryMappingConfig? mappingConfig = default)
-        {
-            var orderingTokens = QueryParser.GetOrderingTokens(orderBy);
-
-            var applyThenBy = false;
-            var config = mappingConfig ?? QueryMappingConfig.Global;
-            var modelConfig = config.GetMapping(typeof(TModel));
-            var customSorts = new Dictionary<string, bool>();
-
-            foreach (var (PropName, Ascending) in orderingTokens)
+            var parameter = Expression.Parameter(typeof(TEntity), "entity");
+            foreach (var token in request.OrderBy!.Split(','))
             {
-                if (!PropName.TryResolvePropertyName(typeof(TModel), config, out var resolvedName))
-                {
-                    if (config.QueryConfig.ThrowingQueryExceptions)
-                        throw new InvalidOrderingPropertyException(PropName);
-
-                    continue;
-                }
-
-                if (string.IsNullOrEmpty(resolvedName) || modelConfig.SortIsIgnored(resolvedName))
-                {
-                    continue;
-                }
-
-                if (modelConfig.HasCustomSort(resolvedName))
-                {
-                    customSorts.Add(resolvedName, Ascending);
-                    continue;
-                }
-
-                var modelParameter = Expression.Parameter(typeof(TModel), "m");
-
-                var propExp = resolvedName.GetPropertyExpression(modelParameter)
-                    ?? throw new InvalidOrderingPropertyException(resolvedName);
-
-                var sortExp = Expression.Lambda<Func<TModel, object>>(Expression.Convert(propExp, typeof(object)), modelParameter);
-
-                if (Ascending)
-                    source = !applyThenBy ? source.OrderBy(sortExp) : ((IOrderedQueryable<TModel>)source).ThenBy(sortExp);
-                else
-                    source = !applyThenBy ? source.OrderByDescending(sortExp) : ((IOrderedQueryable<TModel>)source).ThenByDescending(sortExp);
-
-                applyThenBy = true;
+                var key = token.Trim();
+                var descending = key.StartsWith("-", StringComparison.Ordinal);
+                var rule = profile.Resolve(descending ? key.Substring(1) : key, true, null);
+                var selector = rule.Sort ?? Expression.Lambda(FilterExpressions.ReadPath(parameter, rule.Path), parameter);
+                source = Order(source, selector, ordered, descending);
+                ordered = true;
+                unique |= rule.UniqueSort;
             }
-
-            foreach (var customSort in customSorts)
-                source = modelConfig.ApplyCustomSort(customSort.Key, (IOrderedQueryable<TModel>)source, customSort.Value, applyThenBy);
-
-            if (offset.HasValue && offset > 0)
-                source = source.Skip(offset.Value);
-            if (limit.HasValue && limit > 0)
-                source = source.Take(limit.Value);
-
-            return source;
         }
 
-        public static IQueryable<TModel> ApplyOrderingAndPaging<TModel>(this IQueryable<TModel> source, QueryModel queryModel, QueryMappingConfig? mappingConfig = null)
+        if ((skip.HasValue || take.HasValue) && !unique)
         {
-            return source.ApplyOrderingAndPaging(queryModel.OrderBy, queryModel.Offset, queryModel.Limit, mappingConfig);
+            var tieBreaker = profile.TieBreaker ?? throw new QueryInputException("Paging requires a deterministic order");
+            source = Order(source, tieBreaker, ordered, descending: false);
         }
+        if (skip.HasValue)
+            source = source.Skip(skip.Value);
+        if (take.HasValue)
+            source = source.Take(take.Value);
+        return source;
+    }
+
+    private static IQueryable<TEntity> Order<TEntity>(IQueryable<TEntity> source, LambdaExpression key, bool ordered, bool descending)
+    {
+        var method = ordered
+            ? descending ? nameof(Queryable.ThenByDescending) : nameof(Queryable.ThenBy)
+            : descending ? nameof(Queryable.OrderByDescending) : nameof(Queryable.OrderBy);
+        var call = Expression.Call(typeof(Queryable), method, new[] { typeof(TEntity), key.ReturnType }, source.Expression, Expression.Quote(key));
+        return source.Provider.CreateQuery<TEntity>(call);
     }
 }
