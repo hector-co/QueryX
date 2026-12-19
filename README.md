@@ -2,22 +2,6 @@
 
 QueryX adds filtering, sorting, and paging to `IQueryable<T>`. It translates URL query terms into typed LINQ expressions using a query profile. Queries stay deferred and can be composed with trusted C# predicates. The core targets .NET Standard 2.0 and does not depend on ASP.NET Core or EF Core.
 
-## Breaking changes from the previous version
-
-This rewrite is not a drop-in upgrade. Update C# callers, public URLs, and endpoint mappings together.
-
-| Previous version | This implementation |
-| --- | --- |
-| `QueryModel` with `Filter`, `OrderBy`, `Offset`, and `Limit` | `QueryRequest` keeps `Filter` and `OrderBy`. Rename `Offset` to `Skip` and `Limit` to `Take`; legacy paging names have no effect. |
-| Legacy `ApplyQuery` and string-based ordering/paging overloads | Use filter-only `ApplyQuery(request[, profile])` and a separate `ApplyOrderingAndPaging(request[, profile])` call. |
-| Global `QueryMappingConfig` and implicit member exposure | Pass an explicit, immutable `QueryProfile<TEntity>` or register one default per entity type at startup. Convention discovery is opt-in. Unmapped and prohibited aliases are rejected. |
-| `CustomFilter` callbacks that run after normal filtering | Use `MapPredicate<TValue>` for `Where`-style logic. Each predicate is evaluated in its original Boolean and collection scope. Keep joins, limits, and other query transformations outside QueryX. |
-| `CustomSort` callbacks | Use typed selectors with `MapSort` for a new alias or `WithSort` for an existing alias. Ordinary and custom keys are applied in the requested order. |
-| Invalid terms could be ignored | Invalid terms raise `QueryInputException`; the sample returns HTTP 400. |
-| Paging without a guaranteed unique order | Declare a unique sort key or configure a unique tie-breaker. Negative paging values are rejected, and `Take=0` returns an empty page. |
-
-Legacy unbracketed membership lists such as `number |= 1,2` still work. Prefer `number |= [1,2]` in new filters.
-
 ## Installation
 
 This checkout contains the rewritten source. From the repository root, add a reference to [the core project](src/QueryX/QueryX.csproj) from your application:
@@ -164,3 +148,61 @@ dotnet test test/QueryX.IntegrationTests/QueryX.IntegrationTests.csproj --filter
 ```
 
 The relational and Web API tests verify execution on PostgreSQL. Other `IQueryable<T>` providers may translate expressions differently.
+
+## Breaking changes from the previous version
+
+This rewrite is not a drop-in upgrade. Update C# callers, public URLs, and endpoint mappings together.
+
+| Previous version | This implementation |
+| --- | --- |
+| `QueryModel` with `Filter`, `OrderBy`, `Offset`, and `Limit` | `QueryRequest` keeps `Filter` and `OrderBy`. Rename `Offset` to `Skip` and `Limit` to `Take`; legacy paging names have no effect. |
+| Legacy `ApplyQuery` and string-based ordering/paging overloads | Use filter-only `ApplyQuery(request[, profile])` and a separate `ApplyOrderingAndPaging(request[, profile])` call. |
+| Global `QueryMappingConfig` and implicit member exposure | Pass an explicit, immutable `QueryProfile<TEntity>` or register one default per entity type at startup. Convention discovery is opt-in. Unmapped and prohibited aliases are rejected. |
+| `CustomFilter` callbacks that run after normal filtering | Use `MapPredicate<TValue>` for `Where`-style logic. Each predicate is evaluated in its original Boolean and collection scope. Keep joins, limits, and other query transformations outside QueryX. |
+| `CustomSort` callbacks | Use typed selectors with `MapSort` for a new alias or `WithSort` for an existing alias. Ordinary and custom keys are applied in the requested order. |
+| Invalid terms could be ignored | Invalid terms raise `QueryInputException`; the sample returns HTTP 400. |
+| Paging without a guaranteed unique order | Declare a unique sort key or configure a unique tie-breaker. Negative paging values are rejected, and `Take=0` returns an empty page. |
+
+Legacy unbracketed membership lists such as `number |= 1,2` still work. Prefer `number |= [1,2]` in new filters.
+
+### Migrating configuration
+
+The former `QueryMappingConfig` API is not present in this version. Build a profile during startup, retain the returned value from each call, and either register it with `QueryDefaults.Register<Card>(profile)` or pass it explicitly to both query phases. Profiles are immutable: fluent calls return a new profile.
+
+| Previous configuration | Migration |
+| --- | --- |
+| `Property(c => c.Priority).MapFrom("queryPriority")` | `.Map("queryPriority", c => c.Priority)` |
+| `MapFrom("queryPriority", converter)` | `.Map("queryPriority", c => c.Priority, converter: converter)`; verify how the converter handles null and invalid values. |
+| `IgnoreFilter()` / `IgnoreSort()` | Map the alias with `allowFilter: false` / `allowSort: false`, or use `WithAccess` on an existing mapping. |
+| `Ignore()` | Omit the property from the profile, or disable both access flags on an existing mapping. |
+| `Global.For<Card>(...)` | Build a profile and register it once at startup with `QueryDefaults.Register<Card>(profile)`. |
+| Separate `QueryMappingConfig` | Build a separate profile and pass it explicitly to filtering and ordering. Explicit profiles replace, rather than merge with, the registered default. |
+| `Clone()` and further configuration | Keep a shared profile and derive separate profiles using the returned values from fluent calls. There is no direct `Clone` API or in-place mutation. |
+| `Clear<Card>()` or repeated `For<Card>()` | There is no direct equivalent for changing a registered default. Compose the profile before registering it; defaults cannot be replaced or cleared after registration. |
+| `SetQueryConfiguration` / `ThrowQueryExceptions` | Handle `QueryInputException` at the application boundary. Invalid or prohibited terms are rejected; the old ignore-invalid-terms behavior is not provided. |
+
+For example, the old configuration `cfg.Property(c => c.Priority).MapFrom("queryPriority").IgnoreSort()` can become:
+
+```csharp
+var profile = new QueryProfile<Card>()
+    .Map("queryPriority", c => c.Priority, allowSort: false)
+    .WithTieBreaker(c => c.Id);
+QueryDefaults.Register<Card>(profile);
+```
+
+Unlike the old implicit exposure, a new profile only exposes its mappings. `EnableConventions<Card>()` is an opt-in fallback for supported public scalar properties, not an exact replacement for legacy navigation and collection discovery. Configure nested paths and collections explicitly, and review every exposed field. Default registration is per entity type, rejects duplicates, and must happen before the first implicit lookup; it is not a mutable global configuration.
+
+#### Migrating callbacks
+
+For a legacy `CustomFilter` that only adds a `Where` predicate, use `MapPredicate<TValue>` and return a supported expression for each operator and operand; see [Custom filters](#custom-filters). Test compound expressions carefully: old callbacks ran after ordinary filtering, whereas predicates now execute within their original Boolean and collection scope. A callback that performs joins, paging, or other whole-query transformations cannot generally be translated to `MapPredicate`; move that work into trusted application code or retain the previous version until it is redesigned.
+
+Replace a selector-based `CustomSort` with `MapSort` or `WithSort`. Custom sort keys now participate in the requested order, so mixed ordinary and custom sorts may produce different results. Arbitrary query-transforming sort callbacks have no direct equivalent.
+
+#### Migration checklist
+
+1. Inventory existing mappings, ignored properties, converters, custom callbacks, and endpoint-specific configurations. Map only fields each endpoint should expose, including needed nested paths and collections.
+2. Replace `QueryModel` and old overloads; translate existing HTTP `Offset` and `Limit` parameters to `Skip` and `Take` at the endpoint if clients cannot migrate immediately. Apply filtering and ordering/paging separately.
+3. Configure an actually unique sort or tie-breaker for paged queries. Check zero and negative paging values and handle `QueryInputException` in the application.
+4. Compare representative legacy filters and sorts, especially aliases, converters, collections, custom callbacks, invalid terms, and mixed sort keys. Run these against the actual query provider and verify authorization and response behavior.
+
+These changes provide explicit field exposure, bounded filter inputs, and more predictable filtering and paging. They do not replace authorization or guarantee inexpensive database queries, and no general performance improvement is claimed without benchmarks.
